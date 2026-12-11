@@ -1,14 +1,15 @@
 # exportTawkChats
 
-A resumable Python bulk exporter for the tawk.to REST API v1 (`chat.list` / `chat.get`). Because `chat.list` caps responses at 50 chats without cursor pagination, the script scans a date range using adaptive windows, saves progress to disk after every slice, and resumes cleanly after `Ctrl+C`, rate limits, or system sleep.
+A resumable Python bulk exporter for the tawk.to REST API v1 (`chat.list` / `chat.get`). Because `chat.list` caps responses at 50 chats without cursor pagination, the script scans a date range using adaptive windows, displays a live terminal progress bar, saves progress to disk after every slice, and resumes cleanly after `Ctrl+C`, rate limits, or system sleep.
 
-## Features (v0.3.0)
+## Features (v0.4.0)
 
 - Pre-flight credential check via `agent.me` using HTTP Basic Auth
+- Live single-line terminal progress bar with timeline completion percentage and per-second `429` countdown
 - Crash-safe atomic checkpoints (`tawk_checkpoint_<PROPERTY_ID>.json`) and incremental `.jsonl` streaming
 - Adaptive window sizing (`6h`–`336h`) with bisection strictly when `total > 50`
-- Uncapped HTTP `429` `Retry-After` handling (`+2s` buffer) with local resume-time logging, plus separate network/`5xx` retries
-- Responsive `Ctrl+C` pausing (`interruptible_sleep`) and resumable Phase 2 (`chat.get`) hydration
+- Uncapped HTTP `429` `Retry-After` handling (`+2s` buffer) plus separate network/`5xx` retries
+- Responsive `Ctrl+C` pausing and resumable Phase 2 (`chat.get`) hydration
 - Deduplicated JSON archive (`tawk_chats_<PROPERTY_ID>.json`) and 7-column message-level CSV (`tawk_chats_<PROPERTY_ID>.csv`)
 
 ## Requirements

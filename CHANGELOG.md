@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+### Added
+- Zero-dependency single-line terminal `ProgressBar` with automatic Unicode/ASCII character detection (`█░` / `#-`) and terminal width clamping.
+- Accurate timeline completion percentage (`calc_date_progress`) accounting for pending bisected sub-windows during both Phase 1 (`chat.list`) and Phase 2 (`chat.get`).
+- Live per-second countdown display inside the status bar during HTTP `429` rate-limit pauses and retry backoffs.
+
+### Changed
+- Replaced per-slice console prints with in-place progress bar updates while keeping warnings and diagnostics printed cleanly above the bar (`ProgressBar.log`).
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
