@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
+### Added
+- Crash- and sleep-safe atomic checkpointing (`tawk_checkpoint_<PROPERTY_ID>.json` via temporary file swap with Windows `PermissionError` retry).
+- Incremental JSONL persistence (`tawk_list_<PROPERTY_ID>.jsonl` and `tawk_full_<PROPERTY_ID>.jsonl`) so completed slices are written to disk immediately and deduplicated on resume.
+- Dynamic adaptive window sizing (`START_CHUNK_HOURS=72`, `MIN_CHUNK_HOURS=6`, `MAX_CHUNK_HOURS=336`), shrinking on busy periods and expanding during quiet windows (`<= 15` chats).
+- Separate retry handling for transient network errors and HTTP `5xx` responses.
+- 1-second sliced `interruptible_sleep` for responsive `Ctrl+C` pausing and local clock resume-time logging during `429` waits.
+- Early `[Check] chat.list includes message text? YES/NO` diagnostic on the first non-empty batch and resumable Phase 2 (`chat.get`) hydration.
+- Friendly startup error message when `TAWK_API_KEY` is missing.
+
+### Changed
+- Removed the `max_retries = 6` failure cap on HTTP `429` responses and added a `+2s` safety buffer to `Retry-After` waits.
+
+### Fixed
+- Stopped splitting windows when `total == 50`; splitting now triggers strictly when `total > 50` (avoiding wasted API calls).
+
 ## [0.2.0] - 2026-12-11
 
 ### Changed
