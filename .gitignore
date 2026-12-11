@@ -1,0 +1,20 @@
+---
+
+### 4. Check / Update `.gitignore`
+
+In your earlier Antigravity screenshot, `.gitignore` was still untracked (`U`)—if you haven't committed it yet, include it in this commit (or verify it matches below) so virtual environments, Python bytecode, OS clutter, and exported chat files never get tracked. We will expand `.gitignore` as later versions introduce checkpoints (`v0.3.0`), `exported/` (`v1.1.0`), and `.env*` (`v1.3.0`):
+
+```gitignore
+# Virtual environments & Python cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Exported customer chat data
+tawk_chats_*.json
+tawk_chats_*.csv
+
+# OS & editor files
+.DS_Store
+Thumbs.db
