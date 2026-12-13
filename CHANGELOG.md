@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
+### Added
+- Built-in zero-dependency `.env` loader (`load_dotenv_file` and `init_dotenv`) that checks `./.env` and the script directory automatically, supporting `KEY=VALUE`, optional `export ` prefixes, single/double quotes, and `#` comments.
+- `--env-file` and `--env-override` CLI options via a two-pass `argparse` pre-parser so custom `.env` paths and override behavior resolve before default argument values.
+- Added `.env.example` template and ignored `.env` / `.env.*` (except `!.env.example`) in `.gitignore`.
+
 ## [1.2.0] - 2026-12-13
 
 ### Added

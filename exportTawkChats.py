@@ -98,6 +98,97 @@ def script_name() -> str:
     return Path(sys.argv[0]).name or "exportTawkChats.py"
 
 
+def _strip_inline_comment(val: str) -> str:
+    """Strip unquoted trailing # comments while preserving quoted strings."""
+    in_single = False
+    in_double = False
+    escaped = False
+    out = []
+    for ch in val:
+        if escaped:
+            out.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and in_double:
+            out.append(ch)
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            out.append(ch)
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            out.append(ch)
+            continue
+        if ch == "#" and not in_single and not in_double:
+            break
+        out.append(ch)
+    return "".join(out).strip()
+
+
+def _unquote_env_value(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        inner = s[1:-1]
+        return (
+            inner.replace("\\n", "\n")
+            .replace("\\r", "\r")
+            .replace("\\t", "\t")
+            .replace('\\"', '"')
+            .replace("\\\\", "\\")
+        )
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1]
+    return s
+
+
+def load_dotenv_file(env_path: Path, override: bool = False, quiet: bool = False) -> tuple[int, Path | None]:
+    """Zero-dependency .env loader supporting KEY=VAL, optional 'export ', and quotes."""
+    if not env_path.exists() or not env_path.is_file():
+        return 0, None
+
+    loaded = 0
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if "=" not in line:
+            continue
+        key, raw_val = line.split("=", 1)
+        key = key.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        cleaned = _unquote_env_value(_strip_inline_comment(raw_val))
+        if override or key not in os.environ or os.environ.get(key, "") == "":
+            os.environ[key] = cleaned
+            loaded += 1
+
+    if not quiet and loaded > 0:
+        print(f"Loaded {loaded} variable(s) from {env_path}")
+    return loaded, env_path
+
+
+def init_dotenv(explicit_file: str | None, override: bool) -> None:
+    """Load --env-file if provided, else search cwd then script directory for .env."""
+    if explicit_file:
+        target = Path(explicit_file)
+        if not target.exists():
+            print(f"ERROR: Specified env file not found: {target}")
+            sys.exit(1)
+        load_dotenv_file(target, override=override, quiet=False)
+        return
+
+    cwd_env = Path.cwd() / ".env"
+    script_env = Path(__file__).resolve().parent / ".env"
+    if cwd_env.exists():
+        load_dotenv_file(cwd_env, override=override, quiet=False)
+    elif script_env.exists():
+        load_dotenv_file(script_env, override=override, quiet=False)
+
+
 def slugify_filter(text: str, max_len: int = 36) -> str:
     slug = re.sub(r"[^a-zA-Z0-9]+", "_", text.strip().lower()).strip("_")
     return (slug[:max_len].rstrip("_") or "filtered")
@@ -106,7 +197,6 @@ def slugify_filter(text: str, max_len: int = 36) -> str:
 def source_paths(kind: str) -> tuple[Path, Path, Path]:
     """Return (state_file, list_jsonl, full_jsonl) for 'chats' or 'tickets'."""
     if kind == "chats":
-        # Preserves v1.1.0 checkpoint/cache filenames for seamless resume
         return (
             PROP_DIR / f"tawk_checkpoint_{PROPERTY_ID}.json",
             PROP_DIR / f"tawk_list_{PROPERTY_ID}.jsonl",
@@ -314,18 +404,36 @@ def env_bool(name: str, default: bool = False) -> bool:
 
 
 def configure() -> None:
-    """Parse CLI arguments with environment-variable fallbacks."""
+    """Load .env if present, then parse CLI arguments with env-var fallbacks."""
     global PROPERTY_ID, EXPORT_START, EXPORT_END_OVERRIDE
     global TAWK_SOURCE, SEARCH_FILTER, DOC_FORMAT
     global FETCH_DETAIL, REFORMAT_ONLY, OUTPUT_ROOT, PROP_DIR
+
+    # Pre-scan for --env-file and --env-override before full argparse
+    pre_parser = argparse.ArgumentParser(add_help=False)
+    pre_parser.add_argument("--env-file", default=None)
+    pre_parser.add_argument("--env-override", action="store_true", default=False)
+    pre_args, _ = pre_parser.parse_known_args()
+    init_dotenv(pre_args.env_file, override=bool(pre_args.env_override))
 
     parser = argparse.ArgumentParser(
         description="Resumable bulk exporter for tawk.to REST API v1 chats and tickets."
     )
     parser.add_argument(
+        "--env-file",
+        default=None,
+        help="Path to a .env file to load (defaults to ./.env or script-directory .env if present).",
+    )
+    parser.add_argument(
+        "--env-override",
+        action="store_true",
+        default=False,
+        help="Allow values in the loaded .env file to overwrite existing shell environment variables.",
+    )
+    parser.add_argument(
         "-p", "--prop-id",
         default=os.environ.get("PROP_ID") or os.environ.get("TAWK_PROPERTY_ID"),
-        help="Target tawk.to Property ID (or set PROP_ID env var).",
+        help="Target tawk.to Property ID (or set PROP_ID in .env / environment).",
     )
     parser.add_argument(
         "--source",
@@ -379,6 +487,7 @@ def configure() -> None:
     prop_id = (args.prop_id or "").strip()
     if not prop_id:
         print("ERROR: Property ID is missing.")
+        print('  .env file :  Add PROP_ID=YOUR_PROPERTY_ID to .env (see .env.example)')
         print('  macOS/Zsh :  export PROP_ID="YOUR_PROPERTY_ID"')
         print('  PowerShell:  $env:PROP_ID = "YOUR_PROPERTY_ID"')
         print(f"  CLI flag  :  python {script_name()} --prop-id YOUR_PROPERTY_ID")
@@ -394,7 +503,8 @@ def configure() -> None:
     if not REFORMAT_ONLY:
         api_key = os.environ.get("TAWK_API_KEY", "").strip()
         if not api_key:
-            print("ERROR: TAWK_API_KEY is not set in this terminal.")
+            print("ERROR: TAWK_API_KEY is not set.")
+            print('  .env file :  Add TAWK_API_KEY=YOUR_API_KEY and PROP_ID=YOUR_PROPERTY_ID to .env')
             print('  macOS/Zsh :  export TAWK_API_KEY="YOUR_API_KEY" PROP_ID="YOUR_PROPERTY_ID"')
             print('  PowerShell:  $env:TAWK_API_KEY = "YOUR_API_KEY"; $env:PROP_ID = "YOUR_PROPERTY_ID"')
             sys.exit(1)
