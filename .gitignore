@@ -11,6 +11,7 @@ tawk_list_*.jsonl
 tawk_full_*.jsonl
 tawk_chats_*.json
 tawk_chats_*.csv
+tawk_chats_*_report.txt
 tawk_report_*.txt
 
 # OS & editor files

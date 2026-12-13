@@ -8,6 +8,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 import requests
 
 BASE_URL = "https://api.tawk.to/v1"
@@ -17,21 +18,42 @@ START_CHUNK_HOURS = 72     # 3 days initially
 MIN_CHUNK_HOURS = 6        # 6 hours during heavy traffic
 MAX_CHUNK_HOURS = 336      # 14 days during quiet traffic
 
-# Confirm exact key name for chat.get in https://docs.tawk.to (e.g. "chatId" or "id")
 CHAT_GET_ID_FIELD = "chatId"
+
+DEVOPS_COLUMNS = [
+    "id",
+    "createdOn",
+    "updatedOn",
+    "status",
+    "deleted",
+    "offlineForm",
+    "visitorName",
+    "visitorEmail",
+    "visitorId",
+    "personId",
+    "countryCode",
+    "city",
+    "domain",
+    "ip",
+    "messageCount",
+    "chatDuration",
+    "rating",
+    "agentIds",
+    "agentNames",
+    "tags",
+    "transcript",
+]
 
 # Runtime globals initialized in configure()
 PROPERTY_ID: str = ""
 EXPORT_START: datetime = datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
 EXPORT_END_OVERRIDE: datetime | None = None
 FETCH_VIA_CHAT_GET: bool = False
+REFORMAT_ONLY: bool = False
 
 STATE_FILE: Path = Path("tawk_checkpoint.json")
 LIST_JSONL: Path = Path("tawk_list.jsonl")
 FULL_JSONL: Path = Path("tawk_full.jsonl")
-FINAL_JSON: Path = Path("tawk_chats.json")
-FINAL_CSV: Path = Path("tawk_chats.csv")
-REPORT_TXT: Path = Path("tawk_report.txt")
 
 session = requests.Session()
 session.headers.update({
@@ -45,6 +67,17 @@ last_flushed_mono: float = time.monotonic()
 
 def script_name() -> str:
     return Path(sys.argv[0]).name or "exportTawkChats.py"
+
+
+def file_timestamp_utc(dt: datetime | None = None) -> str:
+    """UTC filename timestamp: YYYY-MM-DDTHH-MM-SS-mmmZ."""
+    dt = (dt or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ms = dt.microsecond // 1000
+    return dt.strftime("%Y-%m-%dT%H-%M-%S") + f"-{ms:03d}Z"
+
+
+def make_output_stem(prop_id: str, dt: datetime | None = None) -> Path:
+    return Path(f"tawk_chats_{prop_id}-{file_timestamp_utc(dt)}")
 
 
 def format_duration(seconds: float) -> str:
@@ -222,11 +255,12 @@ pbar = ProgressBar()
 
 def configure() -> None:
     """Parse CLI arguments with environment-variable fallbacks."""
-    global PROPERTY_ID, EXPORT_START, EXPORT_END_OVERRIDE, FETCH_VIA_CHAT_GET
-    global STATE_FILE, LIST_JSONL, FULL_JSONL, FINAL_JSON, FINAL_CSV, REPORT_TXT
+    global PROPERTY_ID, EXPORT_START, EXPORT_END_OVERRIDE
+    global FETCH_VIA_CHAT_GET, REFORMAT_ONLY
+    global STATE_FILE, LIST_JSONL, FULL_JSONL
 
     parser = argparse.ArgumentParser(
-        description="Resumable bulk exporter for tawk.to REST API v1 chats."
+        description="Resumable bulk exporter for tawk.to REST API v1 chats (21-column CSV + JSON)."
     )
     parser.add_argument(
         "-p", "--prop-id",
@@ -249,6 +283,11 @@ def configure() -> None:
         default=os.environ.get("FETCH_VIA_CHAT_GET", "").strip().lower() in ("1", "true", "yes"),
         help="Also call chat.get per chat if chat.list returns empty message arrays.",
     )
+    parser.add_argument(
+        "--reformat-only",
+        action="store_true",
+        help="Offline mode: regenerate timestamped 21-column CSV from existing local JSONL/JSON (0 API calls).",
+    )
     args = parser.parse_args()
 
     prop_id = (args.prop_id or "").strip()
@@ -259,16 +298,18 @@ def configure() -> None:
         print(f"  CLI flag  :  python {script_name()} --prop-id YOUR_PROPERTY_ID")
         sys.exit(1)
 
-    api_key = os.environ.get("TAWK_API_KEY", "").strip()
-    if not api_key:
-        print("ERROR: TAWK_API_KEY is not set in this terminal.")
-        print('  macOS/Zsh :  export TAWK_API_KEY="YOUR_API_KEY" PROP_ID="YOUR_PROPERTY_ID"')
-        print('  PowerShell:  $env:TAWK_API_KEY = "YOUR_API_KEY"; $env:PROP_ID = "YOUR_PROPERTY_ID"')
-        sys.exit(1)
-
     PROPERTY_ID = prop_id
     FETCH_VIA_CHAT_GET = bool(args.fetch_chat_get)
-    session.auth = (api_key, "")  # HTTP Basic Auth: API key as username, blank password
+    REFORMAT_ONLY = bool(args.reformat_only)
+
+    if not REFORMAT_ONLY:
+        api_key = os.environ.get("TAWK_API_KEY", "").strip()
+        if not api_key:
+            print("ERROR: TAWK_API_KEY is not set in this terminal.")
+            print('  macOS/Zsh :  export TAWK_API_KEY="YOUR_API_KEY" PROP_ID="YOUR_PROPERTY_ID"')
+            print('  PowerShell:  $env:TAWK_API_KEY = "YOUR_API_KEY"; $env:PROP_ID = "YOUR_PROPERTY_ID"')
+            sys.exit(1)
+        session.auth = (api_key, "")  # HTTP Basic Auth: API key as username, blank password
 
     if args.start:
         EXPORT_START = parse_user_date(args.start)
@@ -276,7 +317,8 @@ def configure() -> None:
         inferred = infer_start_from_prop_id(PROPERTY_ID)
         if inferred is not None:
             EXPORT_START = inferred
-            print(f"Auto-detected property start date from PROP_ID: {iso(EXPORT_START)} (override with --start)")
+            if not REFORMAT_ONLY:
+                print(f"Auto-detected property start date from PROP_ID: {iso(EXPORT_START)} (override with --start)")
         else:
             EXPORT_START = datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
 
@@ -286,9 +328,6 @@ def configure() -> None:
     STATE_FILE = Path(f"tawk_checkpoint_{PROPERTY_ID}.json")
     LIST_JSONL = Path(f"tawk_list_{PROPERTY_ID}.jsonl")
     FULL_JSONL = Path(f"tawk_full_{PROPERTY_ID}.jsonl")
-    FINAL_JSON = Path(f"tawk_chats_{PROPERTY_ID}.json")
-    FINAL_CSV = Path(f"tawk_chats_{PROPERTY_ID}.csv")
-    REPORT_TXT = Path(f"tawk_report_{PROPERTY_ID}.txt")
 
 
 def calc_date_progress(state: dict) -> tuple[float, str]:
@@ -386,8 +425,8 @@ def load_or_init_state() -> dict:
         "export_end": end_iso,
         "next_start": iso(EXPORT_START),
         "chunk_hours": START_CHUNK_HOURS,
-        "pending_windows": [],   # Stack of [start_iso, end_iso, is_top_level]
-        "phase": "list",         # "list" -> "list_done"
+        "pending_windows": [],
+        "phase": "list",
         "stats": {
             "first_started_at": now_iso,
             "completed_at": None,
@@ -425,7 +464,7 @@ def load_jsonl_ids(path: Path) -> set:
     return ids
 
 
-def load_jsonl_records(path: Path) -> list:
+def load_jsonl_records(path: Path) -> list[dict]:
     records = {}
     if not path.exists():
         return []
@@ -636,44 +675,242 @@ def run_hydrate_phase(state: dict) -> None:
     pbar.finish()
 
 
-def write_final_outputs(source_jsonl: Path) -> tuple[int, int]:
-    all_chats = load_jsonl_records(source_jsonl)
+# ---------------------------------------------------------------------------
+# DevOps-parity 21-column CSV formatting (1 row per chat)
+# ---------------------------------------------------------------------------
 
-    with FINAL_JSON.open("w", encoding="utf-8") as f:
-        json.dump(all_chats, f, ensure_ascii=False, indent=2)
+def bool_str(val) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if val is None:
+        return ""
+    return str(val)
 
-    msg_rows = 0
-    with FINAL_CSV.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["chat_id", "visitor_name", "visitor_email", "msg_time", "sender_type", "sender_name", "message"])
+
+def format_attachment_entry(att) -> str:
+    if not isinstance(att, dict):
+        return f"[attachment] {att}"
+    content = att.get("content") if isinstance(att.get("content"), dict) else {}
+    file_obj = content.get("file") if isinstance(content.get("file"), dict) else {}
+    if not file_obj and isinstance(att.get("file"), dict):
+        file_obj = att["file"]
+    name = file_obj.get("name") or att.get("name") or att.get("filename") or ""
+    url = file_obj.get("url") or att.get("url") or ""
+    parts = [str(p).strip() for p in (name, url) if p]
+    return "[attachment] " + " ".join(parts) if parts else "[attachment]"
+
+
+def format_message_body(m: dict) -> str:
+    mtype = str(m.get("type") or "").strip().lower()
+    msg_text = m.get("msg")
+    msg_text = "" if msg_text is None else str(msg_text)
+    data = m.get("data") if isinstance(m.get("data"), dict) else {}
+    attchs = m.get("attchs") or m.get("attachments") or []
+
+    if mtype == "nav" or (not msg_text and not attchs and ("url" in data or "title" in data)):
+        title = str(data.get("title") or m.get("title") or "").strip()
+        url = str(data.get("url") or m.get("url") or "").strip()
+        nav_str = " ".join(x for x in (title, url) if x)
+        return f"[navigated to] {nav_str}".strip()
+
+    if mtype in ("join", "joined", "agent_join"):
+        return "[joined the chat]"
+    if mtype in ("leave", "left", "agent_leave"):
+        return "[left the chat]"
+    if mtype in ("rate", "rating"):
+        val = data.get("rating", data.get("value", m.get("rating", m.get("value"))))
+        return f"[rated the chat {val}]" if val is not None and val != "" else "[rated the chat]"
+
+    parts = []
+    if msg_text:
+        parts.append(msg_text)
+
+    if isinstance(attchs, list) and attchs:
+        for att in attchs:
+            parts.append(format_attachment_entry(att))
+    elif mtype == "file" and isinstance(m.get("file"), dict):
+        parts.append(format_attachment_entry({"file": m["file"]}))
+
+    if parts:
+        return "\n".join(parts)
+
+    if mtype:
+        return f"[{mtype}]"
+    return ""
+
+
+def build_devops_row(chat: dict) -> tuple[dict, int]:
+    """Convert one chat JSON object into a DevOps 21-column CSV row."""
+    cid = chat.get("id") or chat.get("_id") or ""
+    visitor = chat.get("visitor") if isinstance(chat.get("visitor"), dict) else {}
+    location = chat.get("location") if isinstance(chat.get("location"), dict) else {}
+
+    v_name = visitor.get("name") or ""
+    v_email = visitor.get("email") or ""
+    v_id = visitor.get("id") or ""
+
+    agent_ids: list[str] = []
+    agent_names: list[str] = []
+    if isinstance(chat.get("agentIds"), list):
+        for aid in chat["agentIds"]:
+            if aid and str(aid) not in agent_ids:
+                agent_ids.append(str(aid))
+    if isinstance(chat.get("agentNames"), list):
+        for aname in chat["agentNames"]:
+            if aname and str(aname) not in agent_names:
+                agent_names.append(str(aname))
+
+    raw_messages = chat.get("messages") if isinstance(chat.get("messages"), list) else []
+    transcript_lines: list[str] = []
+    first_nav_domain = ""
+    first_ts = ""
+    last_ts = ""
+
+    for m in raw_messages:
+        if not isinstance(m, dict):
+            continue
+        ts = str(m.get("time") or "")
+        if ts:
+            if not first_ts:
+                first_ts = ts
+            last_ts = ts
+
+        sender = m.get("sender") if isinstance(m.get("sender"), dict) else {}
+        stype = str(sender.get("t") or "").strip().lower()
+        sname = str(sender.get("n") or "").strip()
+        sid = str(sender.get("id") or "").strip()
+
+        if stype == "a":
+            if sid and sid not in agent_ids:
+                agent_ids.append(sid)
+            if sname and sname not in agent_names:
+                agent_names.append(sname)
+            speaker = f"{sname or 'Agent'} (agent)"
+        elif stype == "v":
+            speaker = f"{sname or v_name or 'Visitor'} (visitor)"
+        elif stype == "s":
+            speaker = "System"
+        else:
+            speaker = sname or stype or "Unknown"
+
+        if not first_nav_domain:
+            data = m.get("data") if isinstance(m.get("data"), dict) else {}
+            url = data.get("url") or m.get("url") or ""
+            if isinstance(url, str) and url.startswith(("http://", "https://")):
+                first_nav_domain = urlparse(url).netloc
+
+        body = format_message_body(m)
+        prefix = f"[{ts}] {speaker}:" if ts else f"{speaker}:"
+        transcript_lines.append(f"{prefix} {body}" if body else prefix)
+
+    tags_raw = chat.get("tags")
+    if isinstance(tags_raw, list):
+        tags_str = ", ".join(str(t) for t in tags_raw if t is not None and str(t) != "")
+    elif tags_raw is None:
+        tags_str = ""
+    else:
+        tags_str = str(tags_raw)
+
+    created_on = chat.get("createdOn") or chat.get("createdAt") or first_ts
+    updated_on = chat.get("updatedOn") or chat.get("updatedAt") or last_ts
+    domain = chat.get("domain") or first_nav_domain or ""
+    msg_count = chat.get("messageCount")
+    chat_dur = chat.get("chatDuration")
+    rating = chat.get("rating")
+
+    row = {
+        "id": cid,
+        "createdOn": created_on,
+        "updatedOn": updated_on,
+        "status": str(chat.get("status") or ""),
+        "deleted": bool_str(chat.get("deleted")),
+        "offlineForm": bool_str(chat.get("offlineForm")),
+        "visitorName": v_name,
+        "visitorEmail": v_email,
+        "visitorId": v_id,
+        "personId": chat.get("personId") or visitor.get("personId") or "",
+        "countryCode": (
+            location.get("countryCode")
+            or location.get("country")
+            or visitor.get("countryCode")
+            or visitor.get("country")
+            or ""
+        ),
+        "city": location.get("city") or visitor.get("city") or "",
+        "domain": domain,
+        "ip": chat.get("ip") or visitor.get("ip") or location.get("ip") or "",
+        "messageCount": "" if msg_count is None else msg_count,
+        "chatDuration": "" if chat_dur is None else chat_dur,
+        "rating": "" if rating is None else rating,
+        "agentIds": ", ".join(agent_ids),
+        "agentNames": ", ".join(agent_names),
+        "tags": tags_str,
+        "transcript": "\n".join(transcript_lines),
+    }
+    return row, len(transcript_lines)
+
+
+def load_local_chats() -> list[dict]:
+    primary = FULL_JSONL if (FETCH_VIA_CHAT_GET and FULL_JSONL.exists()) else LIST_JSONL
+    if primary.exists():
+        return load_jsonl_records(primary)
+
+    candidates = sorted(
+        Path(".").glob(f"tawk_chats_{PROPERTY_ID}-*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    legacy_json = Path(f"tawk_chats_{PROPERTY_ID}.json")
+    if legacy_json.exists():
+        candidates.append(legacy_json)
+
+    for cand in candidates:
+        if cand.exists():
+            print(f"Loading existing archive: {cand}")
+            data = json.loads(cand.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    return []
+
+
+def write_final_outputs(all_chats: list[dict], stem: Path, write_json: bool = True) -> tuple[int, int]:
+    def sort_key(c: dict) -> str:
+        c_on = c.get("createdOn") or c.get("createdAt")
+        if c_on:
+            return str(c_on)
+        msgs = c.get("messages") or []
+        if msgs and isinstance(msgs[0], dict):
+            return str(msgs[0].get("time") or "")
+        return ""
+
+    all_chats = sorted(all_chats, key=sort_key)
+
+    final_json = Path(f"{stem}.json")
+    final_csv = Path(f"{stem}.csv")
+
+    if write_json:
+        with final_json.open("w", encoding="utf-8") as f:
+            json.dump(all_chats, f, ensure_ascii=False, indent=2)
+
+    total_events = 0
+    with final_csv.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=DEVOPS_COLUMNS, extrasaction="ignore", quoting=csv.QUOTE_MINIMAL)
+        writer.writeheader()
         for chat in all_chats:
-            cid = chat.get("id") or chat.get("_id") or ""
-            visitor = chat.get("visitor") or {}
-            v_name = visitor.get("name", "")
-            v_email = visitor.get("email", "")
-            for m in chat.get("messages") or []:
-                sender = m.get("sender") or {}
-                writer.writerow([
-                    cid,
-                    v_name,
-                    v_email,
-                    m.get("time", ""),
-                    sender.get("t", ""),
-                    sender.get("n", ""),
-                    m.get("msg", ""),
-                ])
-                msg_rows += 1
+            row, event_count = build_devops_row(chat)
+            writer.writerow(row)
+            total_events += event_count
 
-    if all_chats and msg_rows == 0 and not FETCH_VIA_CHAT_GET:
+    if all_chats and total_events == 0 and not FETCH_VIA_CHAT_GET and not REFORMAT_ONLY:
         print(
             "\nNOTE: chat.list returned 0 messages across all chats. "
             "Re-run with --fetch-chat-get — Phase 1 is already saved and will be skipped!"
         )
-    return len(all_chats), msg_rows
+    return len(all_chats), total_events
 
 
-def print_and_save_report(state: dict, chat_count: int, msg_rows: int) -> None:
-    completed_iso = iso(datetime.now(timezone.utc))
+def print_and_save_report(state: dict, chat_count: int, total_events: int, stem: Path, completed_dt: datetime) -> None:
+    completed_iso = iso(completed_dt)
     state["stats"]["completed_at"] = completed_iso
     save_state(state)
 
@@ -688,8 +925,12 @@ def print_and_save_report(state: dict, chat_count: int, msg_rows: int) -> None:
     active_fetch_sec = max(0.0, total_active - wait_sec)
     chats_per_min = (chat_count / (total_active / 60.0)) if total_active > 0 else 0.0
 
-    json_size = format_size(FINAL_JSON.stat().st_size) if FINAL_JSON.exists() else "N/A"
-    csv_size = format_size(FINAL_CSV.stat().st_size) if FINAL_CSV.exists() else "N/A"
+    final_json = Path(f"{stem}.json")
+    final_csv = Path(f"{stem}.csv")
+    report_txt = Path(f"{stem}_report.txt")
+
+    json_size = format_size(final_json.stat().st_size) if final_json.exists() else "N/A"
+    csv_size = format_size(final_csv.stat().st_size) if final_csv.exists() else "N/A"
 
     lines = [
         "=" * 70,
@@ -708,21 +949,36 @@ def print_and_save_report(state: dict, chat_count: int, msg_rows: int) -> None:
         f"Average Speed           : {chats_per_min:.1f} chats/min (active time)",
         "-" * 70,
         f"Unique Chats Exported   : {chat_count:,}",
-        f"Total Message Rows      : {msg_rows:,}",
+        f"Total Transcript Events : {total_events:,}",
         f"API Calls / Splits      : {stats['api_calls']:,} calls / {stats['splits']:,} splits",
         "-" * 70,
-        f"JSON Archive            : {FINAL_JSON.name} ({json_size})",
-        f"CSV Transcripts         : {FINAL_CSV.name} ({csv_size})",
-        f"Report File             : {REPORT_TXT.name}",
+        f"CSV Export (21-col)     : {final_csv.name} ({csv_size})",
+        f"JSON Archive            : {final_json.name} ({json_size})",
+        f"Report File             : {report_txt.name}",
         "=" * 70,
     ]
     report_text = "\n".join(lines)
-    REPORT_TXT.write_text(report_text + "\n", encoding="utf-8")
+    report_txt.write_text(report_text + "\n", encoding="utf-8")
     print("\n" + report_text)
 
 
 def main() -> None:
     configure()
+
+    if REFORMAT_ONLY:
+        all_chats = load_local_chats()
+        if not all_chats:
+            print(f"ERROR: No local JSONL or JSON archive found for property '{PROPERTY_ID}'.")
+            sys.exit(1)
+        stem = make_output_stem(PROPERTY_ID, datetime.now(timezone.utc))
+        chat_count, total_events = write_final_outputs(all_chats, stem, write_json=False)
+        csv_path = Path(f"{stem}.csv")
+        print(
+            f"Reformatted {chat_count:,} chats ({total_events:,} transcript events) -> "
+            f"{csv_path.name} ({format_size(csv_path.stat().st_size)})"
+        )
+        return
+
     me = api_post("agent.me", {})
     print("Authenticated as:", me.get("data"))
 
@@ -734,12 +990,12 @@ def main() -> None:
 
     if FETCH_VIA_CHAT_GET:
         run_hydrate_phase(state)
-        source_jsonl = FULL_JSONL
-    else:
-        source_jsonl = LIST_JSONL
 
-    chat_count, msg_rows = write_final_outputs(source_jsonl)
-    print_and_save_report(state, chat_count, msg_rows)
+    all_chats = load_local_chats()
+    completed_dt = datetime.now(timezone.utc)
+    stem = make_output_stem(PROPERTY_ID, completed_dt)
+    chat_count, total_events = write_final_outputs(all_chats, stem, write_json=True)
+    print_and_save_report(state, chat_count, total_events, stem, completed_dt)
 
 
 if __name__ == "__main__":

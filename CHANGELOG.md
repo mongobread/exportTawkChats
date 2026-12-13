@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-13
+
+### Added
+- DevOps-parity 21-column, 1-row-per-chat UTF-8 BOM (`utf-8-sig`) CSV formatter (`build_devops_row`) with chronological inline transcripts covering messages, page navigations (`[navigated to]`), join/leave/rating events, and attachments (`[attachment]`).
+- UTC-timestamped output filenames (`tawk_chats_<PROPERTY_ID>-YYYY-MM-DDTHH-MM-SS-mmmZ.csv`, `.json`, and `_report.txt`) to prevent overwriting prior exports.
+- Offline `--reformat-only` mode to regenerate the 21-column CSV from existing local `.jsonl` or `.json` archives with 0 API calls.
+- Added `tawk_chats_*_report.txt` to `.gitignore`.
+
+### Changed
+- **BREAKING:** Replaced the legacy 7-column, 1-row-per-message CSV layout with the 21-column, 1-row-per-chat schema (`id`, `createdOn`, `updatedOn`, `status`, `deleted`, `offlineForm`, `visitorName`, `visitorEmail`, `visitorId`, `personId`, `countryCode`, `city`, `domain`, `ip`, `messageCount`, `chatDuration`, `rating`, `agentIds`, `agentNames`, `tags`, `transcript`).
+- Sorted exported JSON and CSV records chronologically by `createdOn` (falling back to first message timestamp).
+
 ## [0.7.0] - 2026-12-13
 
 ### Added
