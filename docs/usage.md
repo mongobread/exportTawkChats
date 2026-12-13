@@ -15,6 +15,7 @@ CLI flags always take precedence over environment variables.
 | `-p`, `--prop-id` | `PROP_ID` or `TAWK_PROPERTY_ID` | *(required)* | Target 24-character tawk.to Property ID |
 | `-s`, `--start` | `EXPORT_START` | Auto-inferred from `PROP_ID` (fallback `2025-01-01`) | UTC start date (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`) |
 | `-e`, `--end` | `EXPORT_END` | Current UTC time | Optional UTC end date (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`) |
+| `-o`, `--output-root` | `EXPORT_DIR` | `exported` | Root directory for per-property `tawk-export-<PROP_ID>/` folders |
 | `--fetch-chat-get` | `FETCH_VIA_CHAT_GET` (`1`/`true`/`yes`) | `False` | Also call `chat.get` per chat when `chat.list` omits message arrays |
 | `--reformat-only` | — | `False` | Offline mode: rebuild timestamped 21-column CSV from local `.jsonl`/`.json` (0 API calls, no API key needed) |
 
@@ -27,11 +28,11 @@ source .venv/bin/activate
 export TAWK_API_KEY="YOUR_API_KEY"
 export PROP_ID="YOUR_PROPERTY_ID"
 
-# Full export (auto-detects property creation start date)
+# Full export (writes to exported/tawk-export-<PROP_ID>/)
 caffeinate -i python exportTawkChats.py
 
-# Custom UTC date range
-caffeinate -i python exportTawkChats.py --start 2025-06-01 --end 2025-12-31
+# Custom output root and UTC date range
+caffeinate -i python exportTawkChats.py -o /Volumes/Archive/tawk --start 2025-06-01 --end 2025-12-31
 
 # Regenerate 21-column CSV offline from existing local JSONL/JSON (0 API calls)
 python exportTawkChats.py --prop-id YOUR_PROPERTY_ID --reformat-only
@@ -45,11 +46,11 @@ Activate your virtual environment and set session environment variables with `$e
 .\.venv\Scripts\Activate.ps1
 $env:TAWK_API_KEY = "YOUR_API_KEY"; $env:PROP_ID = "YOUR_PROPERTY_ID"
 
-# Full export (auto-detects property creation start date)
+# Full export (writes to exported\tawk-export-<PROP_ID>\)
 python exportTawkChats.py
 
-# Custom UTC date range
-python exportTawkChats.py --start 2025-06-01 --end 2025-12-31
+# Custom output root and UTC date range
+python exportTawkChats.py -o D:\Exports\tawk --start 2025-06-01 --end 2025-12-31
 
 # Regenerate 21-column CSV offline from existing local JSONL/JSON (0 API calls)
 python exportTawkChats.py --prop-id YOUR_PROPERTY_ID --reformat-only
@@ -59,7 +60,7 @@ python exportTawkChats.py --prop-id YOUR_PROPERTY_ID --reformat-only
 
 - **Pause anytime:** Press **`Ctrl + C`** (`Control + C` on macOS). Completed windows and cumulative runtime commit atomically to disk before exiting.
 - **Resume:** Re-run the exact same command; already-scanned slices and `.jsonl` records are skipped automatically.
-- **Generated files (per `PROPERTY_ID`):**
+- **Generated files inside `exported/tawk-export-<PROP_ID>/`:**
   - `tawk_checkpoint_<PROP_ID>.json` — atomic resume state and cumulative telemetry
   - `tawk_list_<PROP_ID>.jsonl` — streamed Phase 1 (`chat.list`) cache
   - `tawk_full_<PROP_ID>.jsonl` — streamed Phase 2 (`chat.get`) cache (when `--fetch-chat-get` is used)

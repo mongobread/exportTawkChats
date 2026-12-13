@@ -51,9 +51,11 @@ EXPORT_END_OVERRIDE: datetime | None = None
 FETCH_VIA_CHAT_GET: bool = False
 REFORMAT_ONLY: bool = False
 
-STATE_FILE: Path = Path("tawk_checkpoint.json")
-LIST_JSONL: Path = Path("tawk_list.jsonl")
-FULL_JSONL: Path = Path("tawk_full.jsonl")
+OUTPUT_ROOT: Path = Path("exported")
+PROP_DIR: Path = Path("exported/tawk-export-default")
+STATE_FILE: Path = Path("exported/tawk-export-default/tawk_checkpoint.json")
+LIST_JSONL: Path = Path("exported/tawk-export-default/tawk_list.jsonl")
+FULL_JSONL: Path = Path("exported/tawk-export-default/tawk_full.jsonl")
 
 session = requests.Session()
 session.headers.update({
@@ -77,7 +79,7 @@ def file_timestamp_utc(dt: datetime | None = None) -> str:
 
 
 def make_output_stem(prop_id: str, dt: datetime | None = None) -> Path:
-    return Path(f"tawk_chats_{prop_id}-{file_timestamp_utc(dt)}")
+    return PROP_DIR / f"tawk_chats_{prop_id}-{file_timestamp_utc(dt)}"
 
 
 def format_duration(seconds: float) -> str:
@@ -257,7 +259,7 @@ def configure() -> None:
     """Parse CLI arguments with environment-variable fallbacks."""
     global PROPERTY_ID, EXPORT_START, EXPORT_END_OVERRIDE
     global FETCH_VIA_CHAT_GET, REFORMAT_ONLY
-    global STATE_FILE, LIST_JSONL, FULL_JSONL
+    global OUTPUT_ROOT, PROP_DIR, STATE_FILE, LIST_JSONL, FULL_JSONL
 
     parser = argparse.ArgumentParser(
         description="Resumable bulk exporter for tawk.to REST API v1 chats (21-column CSV + JSON)."
@@ -276,6 +278,12 @@ def configure() -> None:
         "-e", "--end",
         default=os.environ.get("EXPORT_END"),
         help="Optional end date in UTC: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ (defaults to now).",
+    )
+    parser.add_argument(
+        "-o", "--output-root",
+        type=Path,
+        default=Path(os.environ.get("EXPORT_DIR", "exported")),
+        help="Root output directory for per-property export folders (default: exported).",
     )
     parser.add_argument(
         "--fetch-chat-get",
@@ -325,9 +333,13 @@ def configure() -> None:
     if args.end:
         EXPORT_END_OVERRIDE = parse_user_date(args.end)
 
-    STATE_FILE = Path(f"tawk_checkpoint_{PROPERTY_ID}.json")
-    LIST_JSONL = Path(f"tawk_list_{PROPERTY_ID}.jsonl")
-    FULL_JSONL = Path(f"tawk_full_{PROPERTY_ID}.jsonl")
+    OUTPUT_ROOT = args.output_root
+    PROP_DIR = OUTPUT_ROOT / f"tawk-export-{PROPERTY_ID}"
+    PROP_DIR.mkdir(parents=True, exist_ok=True)
+
+    STATE_FILE = PROP_DIR / f"tawk_checkpoint_{PROPERTY_ID}.json"
+    LIST_JSONL = PROP_DIR / f"tawk_list_{PROPERTY_ID}.jsonl"
+    FULL_JSONL = PROP_DIR / f"tawk_full_{PROPERTY_ID}.jsonl"
 
 
 def calc_date_progress(state: dict) -> tuple[float, str]:
@@ -856,10 +868,16 @@ def load_local_chats() -> list[dict]:
         return load_jsonl_records(primary)
 
     candidates = sorted(
+        PROP_DIR.glob(f"tawk_chats_{PROPERTY_ID}-*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    legacy_candidates = sorted(
         Path(".").glob(f"tawk_chats_{PROPERTY_ID}-*.json"),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
+    candidates.extend(legacy_candidates)
     legacy_json = Path(f"tawk_chats_{PROPERTY_ID}.json")
     if legacy_json.exists():
         candidates.append(legacy_json)
@@ -937,6 +955,7 @@ def print_and_save_report(state: dict, chat_count: int, total_events: int, stem:
         "                     TAWK.TO CHAT EXPORT REPORT",
         "=" * 70,
         f"Property ID             : {PROPERTY_ID}",
+        f"Export Folder           : {PROP_DIR}",
         f"Date Range Scanned      : {state['export_start']} -> {state['export_end']}",
         f"Export Started          : {format_local_and_utc(first_started)}",
         f"Export Completed        : {format_local_and_utc(completed_iso)}",
@@ -975,7 +994,7 @@ def main() -> None:
         csv_path = Path(f"{stem}.csv")
         print(
             f"Reformatted {chat_count:,} chats ({total_events:,} transcript events) -> "
-            f"{csv_path.name} ({format_size(csv_path.stat().st_size)})"
+            f"{csv_path} ({format_size(csv_path.stat().st_size)})"
         )
         return
 

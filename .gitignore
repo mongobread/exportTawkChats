@@ -5,6 +5,7 @@ __pycache__/
 *.py[cod]
 
 # Exported customer chat data, checkpoints & reports
+exported/
 tawk_checkpoint_*.json
 tawk_checkpoint_*.json.tmp
 tawk_list_*.jsonl
