@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-13
+
+### Added
+- Command-line argument parsing (`argparse`) with environment-variable fallbacks: `-p/--prop-id` (`PROP_ID` / `TAWK_PROPERTY_ID`), `-s/--start` (`EXPORT_START`), `-e/--end` (`EXPORT_END`), and `--fetch-chat-get` (`FETCH_VIA_CHAT_GET`).
+- Automatic UTC start-date inference (`infer_start_from_prop_id`) from the leading 8-character Unix timestamp of 24-character hex Property IDs (with a 1-day buffer).
+- Explicit HTTP `403 Forbidden` handling (`PermissionError`) with property-access diagnostics.
+- Cross-platform macOS Zsh and Windows PowerShell usage documentation in `docs/usage.md`.
+
+### Changed
+- Removed hardcoded `PROPERTY_ID` and `EXPORT_START` constants from the script body in favor of `configure()` runtime initialization.
+
 ## [0.6.0] - 2026-12-13
 
 ### Added

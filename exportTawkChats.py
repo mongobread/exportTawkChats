@@ -1,3 +1,4 @@
+import argparse
 import csv
 import json
 import math
@@ -10,38 +11,29 @@ from pathlib import Path
 import requests
 
 BASE_URL = "https://api.tawk.to/v1"
-PROPERTY_ID = "YOUR_PROPERTY_ID"
-
-# Starts Feb 1, 2025 UTC (buffer before earliest chat)
-EXPORT_START = datetime(2025, 2, 1, 0, 0, 0, tzinfo=timezone.utc)
 
 # Adaptive chunk bounds (hours): expands in quiet months, shrinks in busy months
 START_CHUNK_HOURS = 72     # 3 days initially
 MIN_CHUNK_HOURS = 6        # 6 hours during heavy traffic
 MAX_CHUNK_HOURS = 336      # 14 days during quiet traffic
 
-# Set to True if chat.list returns empty messages arrays (Phase 1 stays cached!)
-FETCH_VIA_CHAT_GET = False
 # Confirm exact key name for chat.get in https://docs.tawk.to (e.g. "chatId" or "id")
 CHAT_GET_ID_FIELD = "chatId"
 
-# Checkpoint, output, and report files (saved in the current folder)
-STATE_FILE = Path(f"tawk_checkpoint_{PROPERTY_ID}.json")
-LIST_JSONL = Path(f"tawk_list_{PROPERTY_ID}.jsonl")
-FULL_JSONL = Path(f"tawk_full_{PROPERTY_ID}.jsonl")
-FINAL_JSON = Path(f"tawk_chats_{PROPERTY_ID}.json")
-FINAL_CSV = Path(f"tawk_chats_{PROPERTY_ID}.csv")
-REPORT_TXT = Path(f"tawk_report_{PROPERTY_ID}.txt")
+# Runtime globals initialized in configure()
+PROPERTY_ID: str = ""
+EXPORT_START: datetime = datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+EXPORT_END_OVERRIDE: datetime | None = None
+FETCH_VIA_CHAT_GET: bool = False
 
-API_KEY = os.environ.get("TAWK_API_KEY", "").strip()
-if not API_KEY:
-    print("ERROR: TAWK_API_KEY is not set in this terminal.")
-    print('  macOS/Zsh :  export TAWK_API_KEY="YOUR_API_KEY"')
-    print('  PowerShell:  $env:TAWK_API_KEY = "YOUR_API_KEY"')
-    sys.exit(1)
+STATE_FILE: Path = Path("tawk_checkpoint.json")
+LIST_JSONL: Path = Path("tawk_list.jsonl")
+FULL_JSONL: Path = Path("tawk_full.jsonl")
+FINAL_JSON: Path = Path("tawk_chats.json")
+FINAL_CSV: Path = Path("tawk_chats.csv")
+REPORT_TXT: Path = Path("tawk_report.txt")
 
 session = requests.Session()
-session.auth = (API_KEY, "")  # HTTP Basic Auth: API key as username, blank password
 session.headers.update({
     "Content-Type": "application/json",
     "Accept": "application/json",
@@ -49,6 +41,10 @@ session.headers.update({
 
 active_state: dict | None = None
 last_flushed_mono: float = time.monotonic()
+
+
+def script_name() -> str:
+    return Path(sys.argv[0]).name or "exportTawkChats.py"
 
 
 def format_duration(seconds: float) -> str:
@@ -78,6 +74,31 @@ def iso(dt: datetime) -> str:
 
 def parse_iso(s: str) -> datetime:
     return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def parse_user_date(value: str) -> datetime:
+    """Parse YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ as UTC datetime."""
+    cleaned = value.strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(cleaned, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    raise ValueError(f"Invalid date '{value}'. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ.")
+
+
+def infer_start_from_prop_id(prop_id: str) -> datetime | None:
+    """Extract creation date from a 24-char hex ObjectId (minus 1-day buffer)."""
+    if len(prop_id) != 24:
+        return None
+    try:
+        ts = int(prop_id[:8], 16)
+    except ValueError:
+        return None
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+    if datetime(2012, 1, 1, tzinfo=timezone.utc) <= dt <= datetime.now(timezone.utc) + timedelta(days=1):
+        return (dt - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return None
 
 
 def format_local_and_utc(utc_iso: str) -> str:
@@ -199,6 +220,77 @@ class ProgressBar:
 pbar = ProgressBar()
 
 
+def configure() -> None:
+    """Parse CLI arguments with environment-variable fallbacks."""
+    global PROPERTY_ID, EXPORT_START, EXPORT_END_OVERRIDE, FETCH_VIA_CHAT_GET
+    global STATE_FILE, LIST_JSONL, FULL_JSONL, FINAL_JSON, FINAL_CSV, REPORT_TXT
+
+    parser = argparse.ArgumentParser(
+        description="Resumable bulk exporter for tawk.to REST API v1 chats."
+    )
+    parser.add_argument(
+        "-p", "--prop-id",
+        default=os.environ.get("PROP_ID") or os.environ.get("TAWK_PROPERTY_ID"),
+        help="Target tawk.to Property ID (or set PROP_ID env var).",
+    )
+    parser.add_argument(
+        "-s", "--start",
+        default=os.environ.get("EXPORT_START"),
+        help="Start date in UTC: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ (auto-inferred from PROP_ID if omitted).",
+    )
+    parser.add_argument(
+        "-e", "--end",
+        default=os.environ.get("EXPORT_END"),
+        help="Optional end date in UTC: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ (defaults to now).",
+    )
+    parser.add_argument(
+        "--fetch-chat-get",
+        action="store_true",
+        default=os.environ.get("FETCH_VIA_CHAT_GET", "").strip().lower() in ("1", "true", "yes"),
+        help="Also call chat.get per chat if chat.list returns empty message arrays.",
+    )
+    args = parser.parse_args()
+
+    prop_id = (args.prop_id or "").strip()
+    if not prop_id:
+        print("ERROR: Property ID is missing.")
+        print('  macOS/Zsh :  export PROP_ID="YOUR_PROPERTY_ID"')
+        print('  PowerShell:  $env:PROP_ID = "YOUR_PROPERTY_ID"')
+        print(f"  CLI flag  :  python {script_name()} --prop-id YOUR_PROPERTY_ID")
+        sys.exit(1)
+
+    api_key = os.environ.get("TAWK_API_KEY", "").strip()
+    if not api_key:
+        print("ERROR: TAWK_API_KEY is not set in this terminal.")
+        print('  macOS/Zsh :  export TAWK_API_KEY="YOUR_API_KEY" PROP_ID="YOUR_PROPERTY_ID"')
+        print('  PowerShell:  $env:TAWK_API_KEY = "YOUR_API_KEY"; $env:PROP_ID = "YOUR_PROPERTY_ID"')
+        sys.exit(1)
+
+    PROPERTY_ID = prop_id
+    FETCH_VIA_CHAT_GET = bool(args.fetch_chat_get)
+    session.auth = (api_key, "")  # HTTP Basic Auth: API key as username, blank password
+
+    if args.start:
+        EXPORT_START = parse_user_date(args.start)
+    else:
+        inferred = infer_start_from_prop_id(PROPERTY_ID)
+        if inferred is not None:
+            EXPORT_START = inferred
+            print(f"Auto-detected property start date from PROP_ID: {iso(EXPORT_START)} (override with --start)")
+        else:
+            EXPORT_START = datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+
+    if args.end:
+        EXPORT_END_OVERRIDE = parse_user_date(args.end)
+
+    STATE_FILE = Path(f"tawk_checkpoint_{PROPERTY_ID}.json")
+    LIST_JSONL = Path(f"tawk_list_{PROPERTY_ID}.jsonl")
+    FULL_JSONL = Path(f"tawk_full_{PROPERTY_ID}.jsonl")
+    FINAL_JSON = Path(f"tawk_chats_{PROPERTY_ID}.json")
+    FINAL_CSV = Path(f"tawk_chats_{PROPERTY_ID}.csv")
+    REPORT_TXT = Path(f"tawk_report_{PROPERTY_ID}.txt")
+
+
 def calc_date_progress(state: dict) -> tuple[float, str]:
     export_start = parse_iso(state["export_start"])
     export_end = parse_iso(state["export_end"])
@@ -287,10 +379,11 @@ def load_or_init_state() -> dict:
         return state
 
     now_iso = iso(datetime.now(timezone.utc))
+    end_iso = iso(EXPORT_END_OVERRIDE) if EXPORT_END_OVERRIDE else now_iso
     state = {
         "property_id": PROPERTY_ID,
         "export_start": iso(EXPORT_START),
-        "export_end": now_iso,
+        "export_end": end_iso,
         "next_start": iso(EXPORT_START),
         "chunk_hours": START_CHUNK_HOURS,
         "pending_windows": [],   # Stack of [start_iso, end_iso, is_top_level]
@@ -309,6 +402,7 @@ def load_or_init_state() -> dict:
     active_state = state
     save_state(state)
     print(f"Started new export checkpoint: {STATE_FILE}")
+    print(f"Target Property: {PROPERTY_ID} | Range: {state['export_start']} -> {state['export_end']}")
     return state
 
 
@@ -394,6 +488,14 @@ def api_post(method: str, payload: dict, max_net_retries: int = 6) -> dict:
                 if active_state is not None:
                     active_state["stats"]["rate_limit_wait_seconds"] += max(0.0, time.monotonic() - wait_start)
             continue
+
+        if resp.status_code == 403:
+            pbar.finish()
+            raise PermissionError(
+                f"403 Forbidden on {method} for property '{PROPERTY_ID}'. "
+                "Verify that the authenticated tawk.to user is a member with access to this property "
+                f"(API response: {resp.text})."
+            )
 
         if resp.status_code >= 500:
             net_attempt += 1
@@ -485,7 +587,7 @@ def run_list_phase(state: dict) -> None:
         if not checked_messages_sample and chats:
             checked_messages_sample = True
             has_msgs = any(bool(c.get("messages")) for c in chats)
-            pbar.log(f"[Check] chat.list includes message text? {'YES' if has_msgs else 'NO (messages array is empty)'}")
+            pbar.log(f"[Check] chat.list includes message text? {'YES' if has_msgs else 'NO (use --fetch-chat-get)'}")
 
         total_num = raw_total if isinstance(raw_total, int) else len(chats)
         if is_top_level and total_num <= 15:
@@ -565,7 +667,7 @@ def write_final_outputs(source_jsonl: Path) -> tuple[int, int]:
     if all_chats and msg_rows == 0 and not FETCH_VIA_CHAT_GET:
         print(
             "\nNOTE: chat.list returned 0 messages across all chats. "
-            "Set FETCH_VIA_CHAT_GET = True and re-run—Phase 1 is already saved and will be skipped!"
+            "Re-run with --fetch-chat-get — Phase 1 is already saved and will be skipped!"
         )
     return len(all_chats), msg_rows
 
@@ -620,6 +722,7 @@ def print_and_save_report(state: dict, chat_count: int, msg_rows: int) -> None:
 
 
 def main() -> None:
+    configure()
     me = api_post("agent.me", {})
     print("Authenticated as:", me.get("data"))
 
@@ -642,6 +745,9 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
+    except PermissionError as err:
+        print(f"\nPERMISSION ERROR: {err}")
+        sys.exit(1)
     except KeyboardInterrupt:
         pbar.finish()
         if active_state is not None:
@@ -657,6 +763,6 @@ if __name__ == "__main__":
                 f"Paused cleanly at {pct:.1f}% ({cur_date}) | {saved_count:,} chats saved | "
                 f"Active: {active_str} | Total since start: {format_duration(wall_sec)}"
             )
-            print("Run the script again anytime to resume.")
+            print(f"Run `python {script_name()}` again anytime to resume.")
         else:
             print("Paused cleanly.")

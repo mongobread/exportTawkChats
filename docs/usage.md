@@ -1,0 +1,73 @@
+# Usage Guide (macOS & Windows PowerShell)
+
+## Prerequisites
+
+- Python 3.10+
+- `requests` (`python -m pip install requests`)
+- A tawk.to REST API key (**Profile → Edit Profile → Rest API Keys**) belonging to a user with member access to your target `PROPERTY_ID`
+
+## CLI Options & Environment Variables
+
+CLI flags always take precedence over environment variables.
+
+| Flag | Env Variable Fallback | Default | Description |
+|---|---|---|---|
+| `-p`, `--prop-id` | `PROP_ID` or `TAWK_PROPERTY_ID` | *(required)* | Target 24-character tawk.to Property ID |
+| `-s`, `--start` | `EXPORT_START` | Auto-inferred from `PROP_ID` (fallback `2025-01-01`) | UTC start date (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`) |
+| `-e`, `--end` | `EXPORT_END` | Current UTC time | Optional UTC end date (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`) |
+| `--fetch-chat-get` | `FETCH_VIA_CHAT_GET` (`1`/`true`/`yes`) | `False` | Also call `chat.get` per chat when `chat.list` omits message arrays |
+
+## Running on macOS (Zsh)
+
+Activate your virtual environment, set your credentials once for the terminal session, and wrap the command in `caffeinate -i` so macOS does not sleep mid-export:
+
+```zsh
+source .venv/bin/activate
+export TAWK_API_KEY="YOUR_API_KEY"
+export PROP_ID="YOUR_PROPERTY_ID"
+
+# Full export (auto-detects property creation start date)
+caffeinate -i python exportTawkChats.py
+
+# Custom UTC date range
+caffeinate -i python exportTawkChats.py --start 2025-06-01 --end 2025-12-31
+
+# Hydrate full message threads via chat.get (skips already-cached Phase 1)
+caffeinate -i python exportTawkChats.py --fetch-chat-get
+```
+
+## Running on Windows (PowerShell)
+
+Activate your virtual environment and set session environment variables with `$env:` (separated by `;` if placed on one line):
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+$env:TAWK_API_KEY = "YOUR_API_KEY"; $env:PROP_ID = "YOUR_PROPERTY_ID"
+
+# Full export (auto-detects property creation start date)
+python exportTawkChats.py
+
+# Custom UTC date range
+python exportTawkChats.py --start 2025-06-01 --end 2025-12-31
+
+# Hydrate full message threads via chat.get (skips already-cached Phase 1)
+python exportTawkChats.py --fetch-chat-get
+```
+
+## Pausing, Resuming & Output Files
+
+- **Pause anytime:** Press **`Ctrl + C`** (`Control + C` on macOS). The script commits your active runtime and completed windows to disk before exiting.
+- **Resume:** Run the exact same command again. Already-scanned slices and `.jsonl` records are skipped automatically.
+- **Generated files (per `PROPERTY_ID`):**
+  - `tawk_checkpoint_<PROPERTY_ID>.json` — atomic resume state and cumulative telemetry
+  - `tawk_list_<PROPERTY_ID>.jsonl` — streamed Phase 1 (`chat.list`) cache
+  - `tawk_full_<PROPERTY_ID>.jsonl` — streamed Phase 2 (`chat.get`) cache (when `--fetch-chat-get` is used)
+  - `tawk_chats_<PROPERTY_ID>.json` — final deduplicated JSON archive
+  - `tawk_chats_<PROPERTY_ID>.csv` — flattened 7-column message-level CSV
+  - `tawk_report_<PROPERTY_ID>.txt` — end-of-run summary report
+
+## Troubleshooting
+
+- **`401 Unauthorized`:** `TAWK_API_KEY` is missing, mistyped, or revoked. Note that repeated requests with an invalid API key trigger an automatic temporary block from tawk.to that clears after ~15 minutes.
+- **`403 Forbidden`:** Your API key is valid, but the authenticated tawk.to account does not have member permissions on the specified `PROP_ID`.
+- **CSV has 0 message rows:** Re-run with `--fetch-chat-get`. Phase 1 (`tawk_list_<PROPERTY_ID>.jsonl`) stays cached on disk and will not be re-fetched.
