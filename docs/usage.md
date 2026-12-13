@@ -4,6 +4,7 @@
 
 - Python 3.10+
 - `requests` (`python -m pip install requests`)
+- Optional: `python-docx` (`python -m pip install python-docx`) if generating `.docx` Word documents via `--doc docx` or `--doc all`
 - A tawk.to REST API key (**Profile → Edit Profile → Rest API Keys**) belonging to a user with member access to your target `PROPERTY_ID`
 
 ## CLI Options & Environment Variables
@@ -13,63 +14,70 @@ CLI flags always take precedence over environment variables.
 | Flag | Env Variable Fallback | Default | Description |
 |---|---|---|---|
 | `-p`, `--prop-id` | `PROP_ID` or `TAWK_PROPERTY_ID` | *(required)* | Target 24-character tawk.to Property ID |
+| `--source` | `TAWK_SOURCE` | `chats` | Source to export: `chats`, `tickets`, or `both` |
+| `--email`, `--search` | `TARGET_EMAIL` | *(none)* | Case-insensitive deep filter across all fields in each chat/ticket |
+| `--doc` | `DOC_FORMAT` | `none` | Readable transcript format: `html`, `md`, `docx`, `all`, or `none` |
 | `-s`, `--start` | `EXPORT_START` | Auto-inferred from `PROP_ID` (fallback `2025-01-01`) | UTC start date (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`) |
 | `-e`, `--end` | `EXPORT_END` | Current UTC time | Optional UTC end date (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`) |
 | `-o`, `--output-root` | `EXPORT_DIR` | `exported` | Root directory for per-property `tawk-export-<PROP_ID>/` folders |
-| `--fetch-chat-get` | `FETCH_VIA_CHAT_GET` (`1`/`true`/`yes`) | `False` | Also call `chat.get` per chat when `chat.list` omits message arrays |
-| `--reformat-only` | — | `False` | Offline mode: rebuild timestamped 21-column CSV from local `.jsonl`/`.json` (0 API calls, no API key needed) |
+| `--fetch-detail`, `--fetch-chat-get` | `FETCH_DETAIL` / `FETCH_VIA_CHAT_GET` (`1`/`true`/`yes`) | `False` | Hydrate each record via `chat.get` / `ticket.get` when list responses omit messages |
+| `--reformat-only` | `REFORMAT_ONLY` (`1`/`true`/`yes`) | `False` | Offline mode: filter and regenerate CSV/docs from local `.jsonl`/`.json` (0 API calls) |
 
 ## Running on macOS (Zsh)
-
-Activate your virtual environment, set your credentials once for the terminal session, and wrap long runs in `caffeinate -i` so macOS does not sleep mid-export:
 
 ```zsh
 source .venv/bin/activate
 export TAWK_API_KEY="YOUR_API_KEY"
 export PROP_ID="YOUR_PROPERTY_ID"
 
-# Full export (writes to exported/tawk-export-<PROP_ID>/)
+# Full chat export (default)
 caffeinate -i python exportTawkChats.py
 
-# Custom output root and UTC date range
-caffeinate -i python exportTawkChats.py -o /Volumes/Archive/tawk --start 2025-06-01 --end 2025-12-31
+# Export tickets matching an email address and generate a styled HTML report
+caffeinate -i python exportTawkChats.py --source tickets --email support@example.com --doc html
 
-# Regenerate 21-column CSV offline from existing local JSONL/JSON (0 API calls)
-python exportTawkChats.py --prop-id YOUR_PROPERTY_ID --reformat-only
+# Export both chats and tickets with HTML, Markdown, and Word docs
+caffeinate -i python exportTawkChats.py --source both --doc all
+
+# Offline re-filter: search cached tickets for a different keyword with 0 API calls
+python exportTawkChats.py --prop-id YOUR_PROPERTY_ID --source tickets --search "refund" --doc html --reformat-only
 ```
 
 ## Running on Windows (PowerShell)
-
-Activate your virtual environment and set session environment variables with `$env:` (separated by `;` if placed on one line):
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 $env:TAWK_API_KEY = "YOUR_API_KEY"; $env:PROP_ID = "YOUR_PROPERTY_ID"
 
-# Full export (writes to exported\tawk-export-<PROP_ID>\)
+# Full chat export (default)
 python exportTawkChats.py
 
-# Custom output root and UTC date range
-python exportTawkChats.py -o D:\Exports\tawk --start 2025-06-01 --end 2025-12-31
+# Export tickets matching an email address and generate a styled HTML report
+python exportTawkChats.py --source tickets --email support@example.com --doc html
 
-# Regenerate 21-column CSV offline from existing local JSONL/JSON (0 API calls)
-python exportTawkChats.py --prop-id YOUR_PROPERTY_ID --reformat-only
+# Export both chats and tickets with HTML, Markdown, and Word docs
+python exportTawkChats.py --source both --doc all
+
+# Offline re-filter: search cached tickets for a different keyword with 0 API calls
+python exportTawkChats.py --prop-id YOUR_PROPERTY_ID --source tickets --search "refund" --doc html --reformat-only
 ```
 
 ## Pausing, Resuming & Output Files
 
-- **Pause anytime:** Press **`Ctrl + C`** (`Control + C` on macOS). Completed windows and cumulative runtime commit atomically to disk before exiting.
-- **Resume:** Re-run the exact same command; already-scanned slices and `.jsonl` records are skipped automatically.
+- **Pause anytime:** Press **`Ctrl + C`** (`Control + C` on macOS). Completed windows and cumulative runtime commit atomically before exiting.
+- **Resume:** Re-run the same command; chats and tickets maintain independent checkpoints inside `exported/tawk-export-<PROP_ID>/`.
 - **Generated files inside `exported/tawk-export-<PROP_ID>/`:**
-  - `tawk_checkpoint_<PROP_ID>.json` — atomic resume state and cumulative telemetry
-  - `tawk_list_<PROP_ID>.jsonl` — streamed Phase 1 (`chat.list`) cache
-  - `tawk_full_<PROP_ID>.jsonl` — streamed Phase 2 (`chat.get`) cache (when `--fetch-chat-get` is used)
-  - `tawk_chats_<PROP_ID>-<UTC_TS>.csv` — 21-column UTF-8 BOM CSV (1 row per chat with inline transcript)
-  - `tawk_chats_<PROP_ID>-<UTC_TS>.json` — chronologically sorted raw JSON archive
-  - `tawk_chats_<PROP_ID>-<UTC_TS>_report.txt` — end-of-run summary report
+  - `tawk_checkpoint_<PROP_ID>.json` / `tawk_tickets_checkpoint_<PROP_ID>.json` — atomic resume state per source
+  - `tawk_list_<PROP_ID>.jsonl` / `tawk_tickets_list_<PROP_ID>.jsonl` — unfiltered streamed list caches
+  - `tawk_full_<PROP_ID>.jsonl` / `tawk_tickets_full_<PROP_ID>.jsonl` — hydrated detail caches (when `--fetch-detail` is used)
+  - `tawk_<source>_<PROP_ID>[-filter-<slug>]-<UTC_TS>.csv` — UTF-8 BOM CSV (21-column for chats, 19-column for tickets)
+  - `tawk_<source>_<PROP_ID>[-filter-<slug>]-<UTC_TS>.json` — chronologically sorted JSON archive
+  - `tawk_<source>_<PROP_ID>[-filter-<slug>]-<UTC_TS>.{html,md,docx}` — optional readable transcript documents
+  - `tawk_<source>_<PROP_ID>[-filter-<slug>]-<UTC_TS>_report.txt` — end-of-run summary report
 
 ## Troubleshooting
 
 - **`401 Unauthorized`:** `TAWK_API_KEY` is missing, mistyped, or revoked. Repeated failed auth attempts trigger a temporary IP block from tawk.to that clears after ~15 minutes.
 - **`403 Forbidden`:** Your API key is valid, but the authenticated tawk.to account does not have member permissions on the specified `PROP_ID`.
-- **CSV has 0 transcript events:** Re-run with `--fetch-chat-get`. Phase 1 (`tawk_list_<PROP_ID>.jsonl`) stays cached on disk and will not be re-fetched.
+- **0 message events in CSV/docs:** Re-run with `--fetch-detail`. Phase 1 stays cached on disk and will be skipped.
+- **`.docx` skipped:** Install `python-docx` inside your active virtual environment (`python -m pip install python-docx`), or use `--doc html` / `--doc md` (zero extra dependencies).

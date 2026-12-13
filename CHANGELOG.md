@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-13
+
+### Added
+- Multi-source export support via `--source chats|tickets|both` (`TAWK_SOURCE`), adding resumable `ticket.list` / `ticket.get` scanning with dedicated ticket checkpoints (`tawk_tickets_checkpoint_<PROP_ID>.json`) and a 19-column ticket CSV schema.
+- Case-insensitive deep filtering via `--email` / `--search` (`TARGET_EMAIL`) across all string fields in cached chats and tickets, appending a sanitized `-filter-<slug>` suffix to filtered outputs while leaving full `.jsonl` caches intact for offline re-slicing.
+- Readable transcript document generation via `--doc html|md|docx|all|none` (`DOC_FORMAT`): styled print-ready HTML with `<mark>` match highlighting, Markdown transcripts, and optional Word `.docx` export via `python-docx`.
+- `--fetch-detail` alias for `--fetch-chat-get` (`FETCH_DETAIL`) to hydrate either `chat.get` or `ticket.get`, plus `REFORMAT_ONLY` env var fallback.
+
+### Changed
+- Expanded end-of-run export reports to display source type, filter query, cached vs. exported record counts, and generated readable document paths/sizes.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added
@@ -16,15 +27,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Updated `load_local_chats` to look inside `exported/tawk-export-<PROP_ID>/` first while retaining fallback lookup for legacy root-level archives.
-
-## [1.0.0] - 2026-12-13
-
-### Added
-- DevOps-parity 21-column, 1-row-per-chat UTF-8 BOM (`utf-8-sig`) CSV formatter (`build_devops_row`) with chronological inline transcripts covering messages, page navigations (`[navigated to]`), join/leave/rating events, and attachments (`[attachment]`).
-- UTC-timestamped output filenames (`tawk_chats_<PROPERTY_ID>-YYYY-MM-DDTHH-MM-SS-mmmZ.csv`, `.json`, and `_report.txt`) to prevent overwriting prior exports.
-- Offline `--reformat-only` mode to regenerate the 21-column CSV from existing local `.jsonl` or `.json` archives with 0 API calls.
-- Added `tawk_chats_*_report.txt` to `.gitignore`.
-
-### Changed
-- **BREAKING:** Replaced the legacy 7-column, 1-row-per-message CSV layout with the 21-column, 1-row-per-chat schema (`id`, `createdOn`, `updatedOn`, `status`, `deleted`, `offlineForm`, `visitorName`, `visitorEmail`, `visitorId`, `personId`, `countryCode`, `city`, `domain`, `ip`, `messageCount`, `chatDuration`, `rating`, `agentIds`, `agentNames`, `tags`, `transcript`).
-- Sorted exported JSON and CSV records chronologically by `createdOn` (falling back to first message timestamp).
