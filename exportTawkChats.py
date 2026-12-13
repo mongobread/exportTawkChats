@@ -25,12 +25,13 @@ FETCH_VIA_CHAT_GET = False
 # Confirm exact key name for chat.get in https://docs.tawk.to (e.g. "chatId" or "id")
 CHAT_GET_ID_FIELD = "chatId"
 
-# Checkpoint & output files (saved in the current folder)
+# Checkpoint, output, and report files (saved in the current folder)
 STATE_FILE = Path(f"tawk_checkpoint_{PROPERTY_ID}.json")
 LIST_JSONL = Path(f"tawk_list_{PROPERTY_ID}.jsonl")
 FULL_JSONL = Path(f"tawk_full_{PROPERTY_ID}.jsonl")
 FINAL_JSON = Path(f"tawk_chats_{PROPERTY_ID}.json")
 FINAL_CSV = Path(f"tawk_chats_{PROPERTY_ID}.csv")
+REPORT_TXT = Path(f"tawk_report_{PROPERTY_ID}.txt")
 
 API_KEY = os.environ.get("TAWK_API_KEY", "").strip()
 if not API_KEY:
@@ -46,9 +47,66 @@ session.headers.update({
     "Accept": "application/json",
 })
 
+active_state: dict | None = None
+last_flushed_mono: float = time.monotonic()
+
+
+def format_duration(seconds: float) -> str:
+    """Format seconds as HH:MM:SS (or Xd HH:MM:SS if >= 24h)."""
+    total_sec = max(0, int(round(seconds)))
+    days, rem = divmod(total_sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+    if days > 0:
+        return f"{days}d {hours:02d}:{mins:02d}:{secs:02d}"
+    return f"{hours:02d}:{mins:02d}:{secs:02d}"
+
+
+def format_size(num_bytes: int) -> str:
+    """Format byte count into a human-readable size."""
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024.0 or unit == "GB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.2f} {unit}"
+        size /= 1024.0
+    return f"{size:.2f} GB"
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s: str) -> datetime:
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def format_local_and_utc(utc_iso: str) -> str:
+    dt_local = parse_iso(utc_iso).astimezone()
+    tz_name = dt_local.strftime("%Z").strip()
+    local_str = dt_local.strftime("%Y-%m-%d %I:%M:%S %p")
+    if tz_name:
+        local_str = f"{local_str} {tz_name}"
+    return f"{local_str} (UTC: {utc_iso})"
+
+
+def flush_elapsed(state: dict) -> None:
+    """Commit elapsed monotonic time since last flush into checkpoint stats."""
+    global last_flushed_mono
+    now_mono = time.monotonic()
+    delta = max(0.0, now_mono - last_flushed_mono)
+    last_flushed_mono = now_mono
+    state["stats"]["elapsed_seconds"] = float(state["stats"].get("elapsed_seconds", 0.0)) + delta
+
+
+def get_total_elapsed(state: dict) -> float:
+    """Return live cumulative active runtime across all sessions."""
+    saved = float(state["stats"].get("elapsed_seconds", 0.0))
+    unsaved = max(0.0, time.monotonic() - last_flushed_mono)
+    return saved + unsaved
+
 
 class ProgressBar:
-    """Zero-dependency single-line terminal progress bar with width clamping."""
+    """Zero-dependency single-line terminal progress bar with live elapsed clock."""
 
     def __init__(self, bar_width: int = 18) -> None:
         self.bar_width = bar_width
@@ -56,6 +114,7 @@ class ProgressBar:
         self.pct = 0.0
         self.meta = ""
         self.status = ""
+        self.elapsed_fn = None
         self._last_len = 0
         self.fill_char, self.empty_char = self._pick_chars()
 
@@ -82,6 +141,8 @@ class ProgressBar:
         filled = int(round(self.bar_width * (self.pct / 100.0)))
         bar = (self.fill_char * filled) + (self.empty_char * (self.bar_width - filled))
         parts = [f"[{bar}] {self.pct:5.1f}%"]
+        if self.elapsed_fn is not None:
+            parts.append(format_duration(self.elapsed_fn()))
         if self.meta:
             parts.append(self.meta)
         if self.status:
@@ -118,14 +179,6 @@ class ProgressBar:
 pbar = ProgressBar()
 
 
-def iso(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def parse_iso(s: str) -> datetime:
-    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-
-
 def calc_date_progress(state: dict) -> tuple[float, str]:
     export_start = parse_iso(state["export_start"])
     export_end = parse_iso(state["export_end"])
@@ -145,7 +198,7 @@ def calc_date_progress(state: dict) -> tuple[float, str]:
 
 
 def interruptible_sleep(seconds: int, label_prefix: str = "") -> None:
-    """Sleep in 1s slices with live countdown and instant Ctrl+C."""
+    """Sleep in 1s slices with live elapsed clock, countdown, and instant Ctrl+C."""
     end_mono = time.monotonic() + max(0, seconds)
     while True:
         remaining = end_mono - time.monotonic()
@@ -158,14 +211,31 @@ def interruptible_sleep(seconds: int, label_prefix: str = "") -> None:
             else:
                 sys.stdout.write(f"\r{label_prefix}{sec_left}s   ")
                 sys.stdout.flush()
+        elif pbar.active:
+            pbar.update()
         time.sleep(min(1.0, remaining))
     if label_prefix and not pbar.active:
         sys.stdout.write("\n")
         sys.stdout.flush()
 
 
+def ensure_stats(state: dict) -> dict:
+    """Ensure stats dictionary exists (upgrades v0.3.0/v0.4.0 checkpoint files cleanly)."""
+    stats = state.setdefault("stats", {})
+    stats.setdefault("first_started_at", state.get("export_end") or iso(datetime.now(timezone.utc)))
+    stats.setdefault("completed_at", None)
+    stats.setdefault("elapsed_seconds", 0.0)
+    stats.setdefault("sessions", 0)
+    stats.setdefault("api_calls", 0)
+    stats.setdefault("splits", 0)
+    stats.setdefault("rate_limit_hits", 0)
+    stats.setdefault("rate_limit_wait_seconds", 0.0)
+    return state
+
+
 def save_state(state: dict) -> None:
-    """Atomically write checkpoint state (with brief retry for Windows file locks)."""
+    """Atomically write checkpoint state (with elapsed time committed)."""
+    flush_elapsed(state)
     tmp = STATE_FILE.with_suffix(".json.tmp")
     data = json.dumps(state, ensure_ascii=False, indent=2)
     tmp.write_text(data, encoding="utf-8")
@@ -180,20 +250,43 @@ def save_state(state: dict) -> None:
 
 
 def load_or_init_state() -> dict:
+    global active_state, last_flushed_mono
+    last_flushed_mono = time.monotonic()
+
     if STATE_FILE.exists():
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        print(f"Resuming from checkpoint: {STATE_FILE} (phase={state['phase']})")
+        ensure_stats(state)
+        state["stats"]["sessions"] += 1
+        active_state = state
+        save_state(state)
+        print(
+            f"Resuming from checkpoint: {STATE_FILE} "
+            f"(phase={state['phase']} | session #{state['stats']['sessions']} | "
+            f"prior elapsed: {format_duration(state['stats']['elapsed_seconds'])})"
+        )
         return state
 
+    now_iso = iso(datetime.now(timezone.utc))
     state = {
         "property_id": PROPERTY_ID,
         "export_start": iso(EXPORT_START),
-        "export_end": iso(datetime.now(timezone.utc)),
+        "export_end": now_iso,
         "next_start": iso(EXPORT_START),
         "chunk_hours": START_CHUNK_HOURS,
         "pending_windows": [],   # Stack of [start_iso, end_iso, is_top_level]
         "phase": "list",         # "list" -> "list_done"
+        "stats": {
+            "first_started_at": now_iso,
+            "completed_at": None,
+            "elapsed_seconds": 0.0,
+            "sessions": 1,
+            "api_calls": 0,
+            "splits": 0,
+            "rate_limit_hits": 0,
+            "rate_limit_wait_seconds": 0.0,
+        },
     }
+    active_state = state
     save_state(state)
     print(f"Started new export checkpoint: {STATE_FILE}")
     return state
@@ -251,6 +344,9 @@ def api_post(method: str, payload: dict, max_net_retries: int = 6) -> dict:
     net_attempt = 0
 
     while True:
+        if active_state is not None:
+            active_state["stats"]["api_calls"] += 1
+
         try:
             resp = session.post(url, json=payload, timeout=30)
         except requests.RequestException as exc:
@@ -269,7 +365,14 @@ def api_post(method: str, payload: dict, max_net_retries: int = 6) -> dict:
             except ValueError:
                 wait_s = 60
             resume_local = (datetime.now() + timedelta(seconds=wait_s)).strftime("%I:%M %p")
-            interruptible_sleep(wait_s, label_prefix=f"429 ({resume_local}) ")
+            if active_state is not None:
+                active_state["stats"]["rate_limit_hits"] += 1
+            wait_start = time.monotonic()
+            try:
+                interruptible_sleep(wait_s, label_prefix=f"429 ({resume_local}) ")
+            finally:
+                if active_state is not None:
+                    active_state["stats"]["rate_limit_wait_seconds"] += max(0.0, time.monotonic() - wait_start)
             continue
 
         if resp.status_code >= 500:
@@ -313,7 +416,6 @@ def run_list_phase(state: dict) -> None:
             state["next_start"] = iso(w_end)
             save_state(state)
 
-        # Peek top window so an interruption before completion retries it cleanly
         start_s, end_s, is_top_level = state["pending_windows"][-1]
         start_dt = parse_iso(start_s)
         end_dt = parse_iso(end_s)
@@ -331,19 +433,16 @@ def run_list_phase(state: dict) -> None:
         raw_total = res.get("total")
         span_sec = int((end_dt - start_dt).total_seconds())
 
-        # Split ONLY if total > 50 (or if total is omitted and 50 items returned)
         needs_split = (raw_total > 50) if isinstance(raw_total, int) else (len(chats) >= 50)
-
-        # Pop the completed/split window now that the API call succeeded
         state["pending_windows"].pop()
 
         if needs_split and span_sec >= 2:
             mid_dt = start_dt + timedelta(seconds=span_sec // 2)
             mid_s = iso(mid_dt)
-            # Push later half first so stack pops chronologically
             state["pending_windows"].append([mid_s, end_s, False])
             state["pending_windows"].append([start_s, mid_s, False])
             state["chunk_hours"] = max(MIN_CHUNK_HOURS, state.get("chunk_hours", START_CHUNK_HOURS) // 2)
+            state["stats"]["splits"] += 1
             save_state(state)
             pbar.update(status=f"Split {start_s[:10]} (total={raw_total})")
             continue
@@ -365,7 +464,6 @@ def run_list_phase(state: dict) -> None:
             has_msgs = any(bool(c.get("messages")) for c in chats)
             pbar.log(f"[Check] chat.list includes message text? {'YES' if has_msgs else 'NO (messages array is empty)'}")
 
-        # Expand chunk size gently during quiet periods
         total_num = raw_total if isinstance(raw_total, int) else len(chats)
         if is_top_level and total_num <= 15:
             state["chunk_hours"] = min(MAX_CHUNK_HOURS, state.get("chunk_hours", START_CHUNK_HOURS) * 2)
@@ -379,7 +477,7 @@ def run_list_phase(state: dict) -> None:
         )
 
 
-def run_hydrate_phase() -> None:
+def run_hydrate_phase(state: dict) -> None:
     listed = load_jsonl_records(LIST_JSONL)
     done_ids = load_jsonl_ids(FULL_JSONL)
     remaining = [c.get("id") or c.get("_id") for c in listed if (c.get("id") or c.get("_id")) not in done_ids]
@@ -397,6 +495,8 @@ def run_hydrate_phase() -> None:
             chat_obj["id"] = cid
         append_jsonl(FULL_JSONL, [chat_obj])
         cur = done_count + idx
+        if idx % 10 == 0 or idx == len(remaining):
+            save_state(state)
         pbar.update(
             pct=(cur / total) * 100.0,
             meta=f"{cur:,}/{len(listed):,} chats",
@@ -407,12 +507,11 @@ def run_hydrate_phase() -> None:
     pbar.finish()
 
 
-def write_final_outputs(source_jsonl: Path) -> None:
+def write_final_outputs(source_jsonl: Path) -> tuple[int, int]:
     all_chats = load_jsonl_records(source_jsonl)
 
     with FINAL_JSON.open("w", encoding="utf-8") as f:
         json.dump(all_chats, f, ensure_ascii=False, indent=2)
-    print(f"Wrote {len(all_chats):,} chats to {FINAL_JSON}")
 
     msg_rows = 0
     with FINAL_CSV.open("w", encoding="utf-8", newline="") as f:
@@ -436,12 +535,54 @@ def write_final_outputs(source_jsonl: Path) -> None:
                 ])
                 msg_rows += 1
 
-    print(f"Wrote {msg_rows:,} message rows to {FINAL_CSV}")
     if all_chats and msg_rows == 0 and not FETCH_VIA_CHAT_GET:
         print(
             "\nNOTE: chat.list returned 0 messages across all chats. "
             "Set FETCH_VIA_CHAT_GET = True and re-run—Phase 1 is already saved and will be skipped!"
         )
+    return len(all_chats), msg_rows
+
+
+def print_and_save_report(state: dict, chat_count: int, msg_rows: int) -> None:
+    completed_iso = iso(datetime.now(timezone.utc))
+    state["stats"]["completed_at"] = completed_iso
+    save_state(state)
+
+    stats = state["stats"]
+    total_active = float(stats.get("elapsed_seconds", 0.0))
+    wait_sec = float(stats.get("rate_limit_wait_seconds", 0.0))
+    active_fetch_sec = max(0.0, total_active - wait_sec)
+    chats_per_min = (chat_count / (total_active / 60.0)) if total_active > 0 else 0.0
+
+    json_size = format_size(FINAL_JSON.stat().st_size) if FINAL_JSON.exists() else "N/A"
+    csv_size = format_size(FINAL_CSV.stat().st_size) if FINAL_CSV.exists() else "N/A"
+
+    lines = [
+        "=" * 70,
+        "                     TAWK.TO CHAT EXPORT REPORT",
+        "=" * 70,
+        f"Property ID             : {PROPERTY_ID}",
+        f"Date Range Scanned      : {state['export_start']} -> {state['export_end']}",
+        f"Export Started          : {format_local_and_utc(stats['first_started_at'])}",
+        f"Export Completed        : {format_local_and_utc(completed_iso)}",
+        "-" * 70,
+        f"Active Script Time      : {format_duration(total_active)} (across {stats['sessions']} session(s))",
+        f"  - Active Fetching     : {format_duration(active_fetch_sec)}",
+        f"  - 429 Rate Waits      : {format_duration(wait_sec)} ({stats['rate_limit_hits']:,} pause(s))",
+        f"Average Speed           : {chats_per_min:.1f} chats/min",
+        "-" * 70,
+        f"Unique Chats Exported   : {chat_count:,}",
+        f"Total Message Rows      : {msg_rows:,}",
+        f"API Calls / Splits      : {stats['api_calls']:,} calls / {stats['splits']:,} splits",
+        "-" * 70,
+        f"JSON Archive            : {FINAL_JSON.name} ({json_size})",
+        f"CSV Transcripts         : {FINAL_CSV.name} ({csv_size})",
+        f"Report File             : {REPORT_TXT.name}",
+        "=" * 70,
+    ]
+    report_text = "\n".join(lines)
+    REPORT_TXT.write_text(report_text + "\n", encoding="utf-8")
+    print("\n" + report_text)
 
 
 def main() -> None:
@@ -449,15 +590,19 @@ def main() -> None:
     print("Authenticated as:", me.get("data"))
 
     state = load_or_init_state()
+    pbar.elapsed_fn = lambda: get_total_elapsed(state)
 
     if state["phase"] != "list_done":
         run_list_phase(state)
 
     if FETCH_VIA_CHAT_GET:
-        run_hydrate_phase()
-        write_final_outputs(FULL_JSONL)
+        run_hydrate_phase(state)
+        source_jsonl = FULL_JSONL
     else:
-        write_final_outputs(LIST_JSONL)
+        source_jsonl = LIST_JSONL
+
+    chat_count, msg_rows = write_final_outputs(source_jsonl)
+    print_and_save_report(state, chat_count, msg_rows)
 
 
 if __name__ == "__main__":
@@ -465,4 +610,15 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pbar.finish()
-        print("Paused cleanly. All completed slices are saved—run the script again to resume.")
+        if active_state is not None:
+            save_state(active_state)
+            pct, cur_date = calc_date_progress(active_state)
+            saved_count = len(load_jsonl_ids(LIST_JSONL))
+            elapsed_str = format_duration(active_state["stats"]["elapsed_seconds"])
+            print(
+                f"Paused cleanly at {pct:.1f}% ({cur_date}) | {saved_count:,} chats saved | "
+                f"Elapsed: {elapsed_str}"
+            )
+            print("Run the script again anytime to resume.")
+        else:
+            print("Paused cleanly.")

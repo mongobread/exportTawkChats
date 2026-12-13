@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
+### Added
+- Cross-session cumulative active runtime tracking using `time.monotonic()`, committed to the checkpoint on every save and clean `Ctrl+C` pause.
+- Live running elapsed clock (`HH:MM:SS`) displayed alongside the terminal progress bar, continuing to tick during `429` pauses.
+- Persistent checkpoint telemetry (`sessions`, `api_calls`, `splits`, `rate_limit_hits`, `rate_limit_wait_seconds`) with automatic schema upgrades for existing `v0.3.0`/`v0.4.0` checkpoints.
+- End-of-run summary report printed to the terminal and saved to `tawk_report_<PROPERTY_ID>.txt` (timestamps, active vs. rate-limit wait breakdown, average speed, totals, and file sizes).
+- Added `tawk_report_*.txt` to `.gitignore`.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

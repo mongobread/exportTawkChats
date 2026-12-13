@@ -1,16 +1,16 @@
 # exportTawkChats
 
-A resumable Python bulk exporter for the tawk.to REST API v1 (`chat.list` / `chat.get`). Because `chat.list` caps responses at 50 chats without cursor pagination, the script scans a date range using adaptive windows, displays a live terminal progress bar, saves progress to disk after every slice, and resumes cleanly after `Ctrl+C`, rate limits, or system sleep.
+A resumable Python bulk exporter for the tawk.to REST API v1 (`chat.list` / `chat.get`). Because `chat.list` caps responses at 50 chats without cursor pagination, the script scans a date range using adaptive windows, tracks live progress and elapsed runtime, saves progress to disk after every slice, and outputs an end-of-run summary report.
 
-## Features (v0.4.0)
+## Features (v0.5.0)
 
 - Pre-flight credential check via `agent.me` using HTTP Basic Auth
-- Live single-line terminal progress bar with timeline completion percentage and per-second `429` countdown
-- Crash-safe atomic checkpoints (`tawk_checkpoint_<PROPERTY_ID>.json`) and incremental `.jsonl` streaming
-- Adaptive window sizing (`6h`–`336h`) with bisection strictly when `total > 50`
+- Live single-line terminal progress bar with completion percentage, cumulative elapsed clock (`HH:MM:SS`), and per-second `429` countdown
+- Crash-safe atomic checkpoints (`tawk_checkpoint_<PROPERTY_ID>.json`) with persistent runtime, API call, split, and rate-limit statistics
+- Incremental `.jsonl` streaming and adaptive window sizing (`6h`–`336h`) splitting strictly when `total > 50`
 - Uncapped HTTP `429` `Retry-After` handling (`+2s` buffer) plus separate network/`5xx` retries
-- Responsive `Ctrl+C` pausing and resumable Phase 2 (`chat.get`) hydration
-- Deduplicated JSON archive (`tawk_chats_<PROPERTY_ID>.json`) and 7-column message-level CSV (`tawk_chats_<PROPERTY_ID>.csv`)
+- Responsive `Ctrl+C` pausing (with saved progress and elapsed summary) and resumable Phase 2 (`chat.get`) hydration
+- Deduplicated JSON archive, 7-column message-level CSV, and saved summary report (`tawk_report_<PROPERTY_ID>.txt`)
 
 ## Requirements
 
@@ -56,15 +56,16 @@ $env:TAWK_API_KEY = "YOUR_API_KEY"
 python exportTawkChats.py
 ```
 
-Press **`Ctrl + C`** (`Control + C` on macOS) anytime to pause cleanly—re-running the script resumes from the last saved checkpoint.
+Press **`Ctrl + C`** (`Control + C` on macOS) anytime to pause cleanly—re-running the script resumes from the last saved checkpoint and keeps accumulating your total elapsed runtime.
 
 ## Output & Checkpoint Files
 
-- `tawk_checkpoint_<PROPERTY_ID>.json` — atomic resume state
+- `tawk_checkpoint_<PROPERTY_ID>.json` — atomic resume state and cumulative run stats
 - `tawk_list_<PROPERTY_ID>.jsonl` — streamed Phase 1 (`chat.list`) cache
 - `tawk_full_<PROPERTY_ID>.jsonl` — streamed Phase 2 (`chat.get`) cache (when enabled)
 - `tawk_chats_<PROPERTY_ID>.json` — final deduplicated JSON archive
 - `tawk_chats_<PROPERTY_ID>.csv` — flattened 7-column message-level CSV
+- `tawk_report_<PROPERTY_ID>.txt` — end-of-run summary report
 
 ## Changelog
 
