@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
+### Added
+- Dynamic session-pace `ETA` estimator (`make_eta_fn`) displayed inside the single-line `ProgressBar` during Phase 1 (`chat.list`) and Phase 2 (`chat.get`).
+- Wall-clock start-to-finish duration and time paused between runs in `tawk_report_<PROPERTY_ID>.txt` and `Ctrl+C` pause output.
+
+### Changed
+- Clarified `Average Speed` in `tawk_report_<PROPERTY_ID>.txt` as `chats/min (active time)` alongside the `Active Script Time` vs. `Paused Between Runs` breakdown.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added

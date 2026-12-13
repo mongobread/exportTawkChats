@@ -105,16 +105,32 @@ def get_total_elapsed(state: dict) -> float:
     return saved + unsaved
 
 
-class ProgressBar:
-    """Zero-dependency single-line terminal progress bar with live elapsed clock."""
+def make_eta_fn(start_pct: float, start_mono: float, get_pct_fn):
+    """Estimate remaining time based on current session's real progress pace."""
+    def _eta() -> str:
+        cur_pct = get_pct_fn()
+        if cur_pct >= 100.0:
+            return "ETA 00:00:00"
+        delta_pct = cur_pct - start_pct
+        elapsed = time.monotonic() - start_mono
+        if delta_pct < 0.05 or elapsed < 5.0:
+            return "ETA --:--:--"
+        remaining_sec = ((100.0 - cur_pct) / delta_pct) * elapsed
+        return f"ETA ~{format_duration(remaining_sec)}"
+    return _eta
 
-    def __init__(self, bar_width: int = 18) -> None:
+
+class ProgressBar:
+    """Zero-dependency single-line terminal progress bar with elapsed clock and ETA."""
+
+    def __init__(self, bar_width: int = 16) -> None:
         self.bar_width = bar_width
         self.active = False
         self.pct = 0.0
         self.meta = ""
         self.status = ""
         self.elapsed_fn = None
+        self.eta_fn = None
         self._last_len = 0
         self.fill_char, self.empty_char = self._pick_chars()
 
@@ -143,6 +159,10 @@ class ProgressBar:
         parts = [f"[{bar}] {self.pct:5.1f}%"]
         if self.elapsed_fn is not None:
             parts.append(format_duration(self.elapsed_fn()))
+        if self.eta_fn is not None:
+            eta_str = self.eta_fn()
+            if eta_str:
+                parts.append(eta_str)
         if self.meta:
             parts.append(self.meta)
         if self.status:
@@ -198,7 +218,7 @@ def calc_date_progress(state: dict) -> tuple[float, str]:
 
 
 def interruptible_sleep(seconds: int, label_prefix: str = "") -> None:
-    """Sleep in 1s slices with live elapsed clock, countdown, and instant Ctrl+C."""
+    """Sleep in 1s slices with live elapsed + ETA + countdown and instant Ctrl+C."""
     end_mono = time.monotonic() + max(0, seconds)
     while True:
         remaining = end_mono - time.monotonic()
@@ -220,7 +240,7 @@ def interruptible_sleep(seconds: int, label_prefix: str = "") -> None:
 
 
 def ensure_stats(state: dict) -> dict:
-    """Ensure stats dictionary exists (upgrades v0.3.0/v0.4.0 checkpoint files cleanly)."""
+    """Ensure stats dictionary exists (upgrades older checkpoint files cleanly)."""
     stats = state.setdefault("stats", {})
     stats.setdefault("first_started_at", state.get("export_end") or iso(datetime.now(timezone.utc)))
     stats.setdefault("completed_at", None)
@@ -262,7 +282,7 @@ def load_or_init_state() -> dict:
         print(
             f"Resuming from checkpoint: {STATE_FILE} "
             f"(phase={state['phase']} | session #{state['stats']['sessions']} | "
-            f"prior elapsed: {format_duration(state['stats']['elapsed_seconds'])})"
+            f"prior active time: {format_duration(state['stats']['elapsed_seconds'])})"
         )
         return state
 
@@ -397,6 +417,8 @@ def run_list_phase(state: dict) -> None:
     checked_messages_sample = False
 
     start_pct, cur_date = calc_date_progress(state)
+    pbar.eta_fn = make_eta_fn(start_pct, time.monotonic(), lambda: calc_date_progress(state)[0])
+
     print(f"Phase 1 (chat.list): {len(seen_ids):,} unique chats already saved on disk.")
     pbar.update(pct=start_pct, meta=f"{cur_date} | {len(seen_ids):,} chats", status="Starting...")
 
@@ -406,6 +428,7 @@ def run_list_phase(state: dict) -> None:
             if next_start >= export_end:
                 state["phase"] = "list_done"
                 save_state(state)
+                pbar.eta_fn = None
                 pbar.update(pct=100.0, meta=f"{state['export_end'][:10]} | {len(seen_ids):,} chats", status="Done!")
                 pbar.finish()
                 return
@@ -484,7 +507,10 @@ def run_hydrate_phase(state: dict) -> None:
 
     total = max(1, len(listed))
     done_count = len(done_ids)
+    current_count = [done_count]
     start_pct = (done_count / total) * 100.0
+    pbar.eta_fn = make_eta_fn(start_pct, time.monotonic(), lambda: (current_count[0] / total) * 100.0)
+
     print(f"Phase 2 (chat.get): {done_count:,} hydrated, {len(remaining):,} remaining.")
     pbar.update(pct=start_pct, meta=f"{done_count:,}/{len(listed):,} chats", status="Hydrating...")
 
@@ -494,15 +520,16 @@ def run_hydrate_phase(state: dict) -> None:
         if isinstance(chat_obj, dict) and not (chat_obj.get("id") or chat_obj.get("_id")):
             chat_obj["id"] = cid
         append_jsonl(FULL_JSONL, [chat_obj])
-        cur = done_count + idx
+        current_count[0] = done_count + idx
         if idx % 10 == 0 or idx == len(remaining):
             save_state(state)
         pbar.update(
-            pct=(cur / total) * 100.0,
-            meta=f"{cur:,}/{len(listed):,} chats",
+            pct=(current_count[0] / total) * 100.0,
+            meta=f"{current_count[0]:,}/{len(listed):,} chats",
             status="Hydrating...",
         )
 
+    pbar.eta_fn = None
     pbar.update(pct=100.0, meta=f"{len(listed):,}/{len(listed):,} chats", status="Done!")
     pbar.finish()
 
@@ -550,6 +577,11 @@ def print_and_save_report(state: dict, chat_count: int, msg_rows: int) -> None:
 
     stats = state["stats"]
     total_active = float(stats.get("elapsed_seconds", 0.0))
+    first_started = stats["first_started_at"]
+    raw_wall_clock = (parse_iso(completed_iso) - parse_iso(first_started)).total_seconds()
+    total_wall_clock = max(total_active, raw_wall_clock)
+    paused_between = max(0.0, total_wall_clock - total_active)
+
     wait_sec = float(stats.get("rate_limit_wait_seconds", 0.0))
     active_fetch_sec = max(0.0, total_active - wait_sec)
     chats_per_min = (chat_count / (total_active / 60.0)) if total_active > 0 else 0.0
@@ -563,13 +595,15 @@ def print_and_save_report(state: dict, chat_count: int, msg_rows: int) -> None:
         "=" * 70,
         f"Property ID             : {PROPERTY_ID}",
         f"Date Range Scanned      : {state['export_start']} -> {state['export_end']}",
-        f"Export Started          : {format_local_and_utc(stats['first_started_at'])}",
+        f"Export Started          : {format_local_and_utc(first_started)}",
         f"Export Completed        : {format_local_and_utc(completed_iso)}",
         "-" * 70,
+        f"Total Time (Start->End) : {format_duration(total_wall_clock)} (wall-clock until complete)",
         f"Active Script Time      : {format_duration(total_active)} (across {stats['sessions']} session(s))",
         f"  - Active Fetching     : {format_duration(active_fetch_sec)}",
         f"  - 429 Rate Waits      : {format_duration(wait_sec)} ({stats['rate_limit_hits']:,} pause(s))",
-        f"Average Speed           : {chats_per_min:.1f} chats/min",
+        f"Paused Between Runs     : {format_duration(paused_between)}",
+        f"Average Speed           : {chats_per_min:.1f} chats/min (active time)",
         "-" * 70,
         f"Unique Chats Exported   : {chat_count:,}",
         f"Total Message Rows      : {msg_rows:,}",
@@ -614,10 +648,14 @@ if __name__ == "__main__":
             save_state(active_state)
             pct, cur_date = calc_date_progress(active_state)
             saved_count = len(load_jsonl_ids(LIST_JSONL))
-            elapsed_str = format_duration(active_state["stats"]["elapsed_seconds"])
+            active_str = format_duration(active_state["stats"]["elapsed_seconds"])
+            wall_sec = max(
+                active_state["stats"]["elapsed_seconds"],
+                (datetime.now(timezone.utc) - parse_iso(active_state["stats"]["first_started_at"])).total_seconds(),
+            )
             print(
                 f"Paused cleanly at {pct:.1f}% ({cur_date}) | {saved_count:,} chats saved | "
-                f"Elapsed: {elapsed_str}"
+                f"Active: {active_str} | Total since start: {format_duration(wall_sec)}"
             )
             print("Run the script again anytime to resume.")
         else:
